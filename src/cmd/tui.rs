@@ -2063,6 +2063,31 @@ mod tests {
         assert!(text.contains("#1 in owner/other: Required checks failed"));
     }
 
+    #[test]
+    fn lost_merge_result_advances_without_automatically_retrying() {
+        let mut app = empty_app(AppMode::Prs);
+        app.prs = vec![test_pr("one", 1), test_pr("two", 2)];
+        app.list_state.select(Some(0));
+        app.handle_key(KeyCode::Char('m'));
+        let first = expect_merge(&mut app, "#1 in owner/repo");
+        app.handle_key(KeyCode::Char('j'));
+        app.handle_key(KeyCode::Char('m'));
+        drop(first);
+        let second = expect_merge(&mut app, "#2 in owner/repo");
+        assert!(buffer_text(&render_app(&mut app)).contains("Merge result unavailable"));
+
+        second.try_send(Ok(MergeOutcome::Merged)).unwrap();
+        app.poll_merges(|_| panic!("unexpected retry"));
+        app.handle_key(KeyCode::Char('m'));
+        app.poll_merges(|_| panic!("already merged"));
+        app.handle_key(KeyCode::Char('k'));
+        app.handle_key(KeyCode::Char('m'));
+        let _retry = expect_merge(&mut app, "#1 in owner/repo");
+        let text = buffer_text(&render_app(&mut app));
+        assert!(text.contains("[merging] #1"));
+        assert!(!text.contains("[merge error]"));
+    }
+
     #[async_std::test]
     async fn merge_error_keeps_the_list_and_identifies_the_original_pr() {
         let mut app = empty_app(AppMode::Prs);

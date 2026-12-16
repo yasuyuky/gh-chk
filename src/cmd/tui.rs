@@ -2064,6 +2064,24 @@ mod tests {
     }
 
     #[test]
+    fn enqueued_pr_is_not_submitted_again() {
+        let mut app = empty_app(AppMode::Prs);
+        app.contributions.height = 0;
+        app.prs = vec![test_pr("one", 1)];
+        app.list_state.select(Some(0));
+        app.handle_key(KeyCode::Char('m'));
+        let first = expect_merge(&mut app, "#1 in owner/repo");
+        first.try_send(Ok(MergeOutcome::Enqueued)).unwrap();
+        app.poll_merges(|_| panic!("queue is empty"));
+
+        app.handle_key(KeyCode::Char('m'));
+        app.poll_merges(|_| panic!("already enqueued"));
+        let text = buffer_text(&render_app(&mut app));
+        assert!(text.contains("[enqueued] #1"));
+        assert!(text.contains("already in GitHub's merge queue"));
+    }
+
+    #[test]
     fn lost_merge_result_advances_without_automatically_retrying() {
         let mut app = empty_app(AppMode::Prs);
         app.prs = vec![test_pr("one", 1), test_pr("two", 2)];

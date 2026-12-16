@@ -2088,6 +2088,32 @@ mod tests {
         assert!(!text.contains("[merge error]"));
     }
 
+    #[test]
+    fn unqueue_and_reload_only_remove_waiting_targets() {
+        let mut app = empty_app(AppMode::Prs);
+        app.prs = vec![
+            test_pr("one", 1),
+            test_pr("two", 2),
+            test_pr("three", 3),
+            test_pr("four", 4),
+        ];
+        app.list_state.select(Some(0));
+        app.handle_key(KeyCode::Char('m'));
+        let first = expect_merge(&mut app, "#1 in owner/repo");
+        for key in ['u', 'j', 'm', 'j', 'm', 'j', 'm', 'k', 'u'] {
+            app.handle_key(KeyCode::Char(key));
+        }
+        app.apply_pr_list_and_restore_selection(vec![test_pr("four", 4), test_pr("three", 3)]);
+        let text = buffer_text(&render_app(&mut app));
+        assert!(text.contains("Merging #1 in owner/repo • 1 waiting"));
+        assert_eq!(app.get_selected_pr().unwrap().id, "three");
+
+        first.try_send(Ok(MergeOutcome::Merged)).unwrap();
+        let last = expect_merge(&mut app, "#4 in owner/repo");
+        last.try_send(Ok(MergeOutcome::Merged)).unwrap();
+        app.poll_merges(|_| panic!("removed or closed PR"));
+    }
+
     #[async_std::test]
     async fn merge_error_keeps_the_list_and_identifies_the_original_pr() {
         let mut app = empty_app(AppMode::Prs);

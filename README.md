@@ -70,8 +70,8 @@ The command polls every two seconds for up to 60 seconds after submission:
 Press `m` on each PR in the order you want to merge them. The first starts
 immediately. You can keep navigating and searching while the TUI polls GitHub.
 The list shows `[merging]` and numbers the waiting PRs in submission order.
-Press `u` on a waiting PR to remove it. Pressing `m` again on a waiting or
-active PR has no effect.
+Press `u` on a waiting PR to remove it. Pressing `m` again does not resubmit
+a waiting or active PR, or one marked `[merged]` or `[enqueued]`.
 
 While a PR remains in the list, its last result appears as `[merged]`,
 `[enqueued]` (accepted into GitHub's merge queue), or `[merge error]`.

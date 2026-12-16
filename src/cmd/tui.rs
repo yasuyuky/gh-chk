@@ -98,9 +98,28 @@ struct AutoReloadEvent {
     result: surf::Result<prs::PullRequestFetchResult>,
 }
 
+type MergeReceiver = Receiver<surf::Result<MergeOutcome>>;
+
 struct MergeTask {
     pr: PrNode,
-    rx: Receiver<surf::Result<MergeOutcome>>,
+    rx: MergeReceiver,
+}
+
+#[derive(Default)]
+struct MergeQueue {
+    active: Option<MergeTask>,
+    waiting: VecDeque<String>,
+    results: HashMap<String, Result<MergeOutcome, String>>,
+}
+
+impl MergeQueue {
+    fn is_active(&self, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|task| task.pr.id == id)
+    }
+
+    fn waiting_index(&self, id: &str) -> Option<usize> {
+        self.waiting.iter().position(|queued| queued == id)
+    }
 }
 
 struct AutoReload {
@@ -329,7 +348,7 @@ struct App {
     viewer_profile_url: Option<String>,
     pending_tasks: VecDeque<Task>,
     active_task: Option<RunningTask>,
-    merge_task: Option<MergeTask>,
+    merges: MergeQueue,
     auto_reload: Option<AutoReload>,
     mode: AppMode,
     search: SearchState,
@@ -353,7 +372,7 @@ impl App {
             viewer_profile_url: None,
             pending_tasks: VecDeque::from([Task::Reload, Task::Contributions]),
             active_task: None,
-            merge_task: None,
+            merges: MergeQueue::default(),
             auto_reload: auto_reload.map(AutoReload::new),
             mode: AppMode::Prs,
             search: SearchState::new(search_owner, search_history),
@@ -383,21 +402,27 @@ impl App {
         self.list_state.selected().and_then(|i| self.prs.get(i))
     }
 
-    fn merge_selected(&mut self) {
-        if self.merge_task.is_some() {
+    fn poll_merges(&mut self, start: impl FnOnce(&PrNode) -> MergeReceiver) {
+        if self.should_quit {
             return;
         }
-        let Some(pr) = self.get_selected_pr().cloned() else {
+        self.finish_merge();
+        if self.merges.active.is_some() {
+            return;
+        }
+        let Some(id) = self.merges.waiting.pop_front() else {
+            return;
+        };
+        let Some(pr) = self.prs.iter().find(|pr| pr.id == id).cloned() else {
             return;
         };
         self.ignore_auto_reload_result();
-        self.set_status_persistent(format!("Merging PR {}...", pr.numslug()));
-        let rx = tasks::start_merge(&pr);
-        self.merge_task = Some(MergeTask { pr, rx });
+        let rx = start(&pr);
+        self.merges.active = Some(MergeTask { pr, rx });
     }
 
     fn finish_merge(&mut self) {
-        let Some(task) = &self.merge_task else {
+        let Some(task) = &self.merges.active else {
             return;
         };
         let result = match task.rx.try_recv() {
@@ -409,12 +434,13 @@ impl App {
             )),
         };
         let pr = task.pr.clone();
-        self.merge_task = None;
+        self.merges.active = None;
         self.ignore_auto_reload_result();
         self.defer_auto_reload();
         match result {
             Ok(outcome) => {
                 self.pr_revision += 1;
+                self.merges.results.insert(pr.id.clone(), Ok(outcome));
                 let message = outcome.message(&pr.numslug());
                 self.set_status(message.clone());
                 self.queue_task(Task::ReloadRepo {
@@ -431,7 +457,11 @@ impl App {
                     self.pending_tasks.push_back(Task::Contributions);
                 }
             }
-            Err(err) => self.set_status(format!("❌ Merge request for PR {}: {err}", pr.numslug())),
+            Err(err) => {
+                let message = format!("❌ Merge request for PR {}: {err}", pr.numslug());
+                self.merges.results.insert(pr.id, Err(message.clone()));
+                self.set_status(message);
+            }
         }
     }
 
@@ -467,14 +497,14 @@ impl App {
                 .unwrap_or_else(|| sel.min(self.prs.len().saturating_sub(1)));
             self.list_state.select(Some(selection));
         }
-        self.prune_cache_to_existing();
+        self.sync_pr_state();
     }
 
     fn start_auto_reload(&mut self) {
         if self.mode != AppMode::Prs
             || !self.pending_tasks.is_empty()
             || self.active_task.is_some()
-            || self.merge_task.is_some()
+            || self.merges.active.is_some()
         {
             return;
         }
@@ -578,9 +608,11 @@ impl App {
         self.queue_preview_if_needed();
     }
 
-    fn prune_cache_to_existing(&mut self) {
+    fn sync_pr_state(&mut self) {
         let ids: HashSet<String> = self.prs.iter().map(|pr| pr.id.clone()).collect();
         self.cache.retain(|(_, pr_id), _| ids.contains(pr_id));
+        self.merges.waiting.retain(|id| ids.contains(id));
+        self.merges.results.retain(|id, _| ids.contains(id));
         self.pending_tasks.retain_mut(|task| {
             let Task::Preview { pr, .. } = task else {
                 return true;
@@ -624,7 +656,7 @@ impl App {
         incoming.append(repo_prs);
         self.prs.splice(insert_at..insert_at, incoming);
 
-        self.prune_cache_to_existing();
+        self.sync_pr_state();
 
         let selection = keep_selection
             .and_then(|id| self.prs.iter().position(|pr| pr.id == id))
@@ -1085,14 +1117,30 @@ impl App {
     }
 
     fn on_merge_key(&mut self) {
-        if let Some(task) = &self.merge_task {
-            self.set_status_persistent(format!(
-                "Still waiting for merge of PR {}...",
-                task.pr.numslug()
-            ));
+        let Some(pr) = self.get_selected_pr() else {
             return;
-        }
-        self.merge_selected();
+        };
+        let label = pr.numslug();
+        let message = if self.merges.is_active(&pr.id) {
+            format!("Already merging PR {label}.")
+        } else if let Some(index) = self.merges.waiting_index(&pr.id) {
+            format!("PR {label} is already waiting at position {}.", index + 1)
+        } else if matches!(
+            self.merges.results.get(&pr.id),
+            Some(Ok(MergeOutcome::Merged))
+        ) {
+            format!("PR {label} has already merged.")
+        } else {
+            let id = pr.id.clone();
+            self.merges.results.remove(&id);
+            self.merges.waiting.push_back(id);
+            if self.merges.active.is_some() {
+                format!("Queued PR {label} for merge.")
+            } else {
+                format!("Merging PR {label}...")
+            }
+        };
+        self.set_status(message);
     }
 
     fn on_approve_key(&mut self) {
@@ -1236,7 +1284,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App)
             break;
         }
         app.finish_pending_task();
-        app.finish_merge();
+        app.poll_merges(tasks::start_merge);
         app.finish_auto_reload();
         app.start_pending_task();
         app.start_auto_reload();

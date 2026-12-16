@@ -396,6 +396,11 @@ impl App {
         let i = (self.list_state.selected().unwrap_or(0) as isize + d) % self.prs.len() as isize;
         self.list_state.select(Some(i as usize));
         self.preview.scroll = 0;
+        if let Some(pr) = self.get_selected_pr()
+            && let Some(Err(message)) = self.merges.results.get(&pr.id)
+        {
+            self.set_status(message.clone());
+        }
     }
 
     fn get_selected_pr(&self) -> Option<&PrNode> {

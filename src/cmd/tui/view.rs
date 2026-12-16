@@ -1,4 +1,8 @@
-use super::{App, AppMode, PrNode, PreviewMode, SearchFocus, contributions::ContributionView, prs};
+use super::{
+    App, AppMode, MergeQueue, PrNode, PreviewMode, SearchFocus, contributions::ContributionView,
+    prs,
+};
+use crate::merge::MergeOutcome;
 use crate::styling;
 use ratatui::{
     Frame,
@@ -58,10 +62,31 @@ fn layout_main_chunks(area: Rect, preview_mode: Option<PreviewMode>) -> Rc<[Rect
     }
 }
 
+fn merge_badge(merges: &MergeQueue, id: &str) -> Option<Span<'static>> {
+    if merges.is_active(id) {
+        return Some(Span::styled("[merging] ", Color::Cyan));
+    }
+    if let Some(index) = merges.waiting_index(id) {
+        return Some(Span::styled(
+            format!("[waiting {}] ", index + 1),
+            Color::Yellow,
+        ));
+    }
+    Some(match merges.results.get(id)? {
+        Ok(MergeOutcome::Merged) => Span::styled("[merged] ", Color::Green),
+        Ok(MergeOutcome::Enqueued) => Span::styled("[enqueued] ", Color::Cyan),
+        Err(_) => Span::styled("[merge error] ", Color::Red),
+    })
+}
+
 fn build_pr_list(app: &App) -> List<'static> {
     let mut items: Vec<ListItem> = Vec::new();
     for pr in &app.prs {
-        items.push(ListItem::new(pr_list_line(pr)));
+        let mut line = pr_list_line(pr);
+        if let Some(badge) = merge_badge(&app.merges, &pr.id) {
+            line.spans.insert(0, badge);
+        }
+        items.push(ListItem::new(line));
     }
     let mut title = format!("Pull Requests: total {}", app.prs.len());
     if let Some(auto_reload) = &app.auto_reload {
@@ -377,8 +402,16 @@ pub(super) fn search_help_base(focus: SearchFocus) -> &'static str {
 
 fn render_help(f: &mut Frame, app: &App, area: Rect) {
     let help_text = build_help_text(app);
+    let mut title = String::from("Help");
+    if let Some(task) = &app.merges.active {
+        title.push_str(&format!(
+            " • Merging {} • {} waiting",
+            task.pr.numslug(),
+            app.merges.waiting.len()
+        ));
+    }
     let help = Paragraph::new(help_text)
-        .block(Block::default().borders(Borders::ALL).title("Help"))
+        .block(Block::default().borders(Borders::ALL).title(title))
         .wrap(Wrap { trim: true });
     f.render_widget(help, area);
 }

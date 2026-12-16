@@ -992,6 +992,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char('o') => self.on_open(),
             KeyCode::Char('p') => self.on_open_profile(),
             KeyCode::Char('m') => self.on_merge_key(),
+            KeyCode::Char('u') => self.on_unqueue_key(),
             KeyCode::Char('a') => self.on_approve_key(),
             KeyCode::Char('r') => self.on_reload_key(),
             KeyCode::Char('R') => self.on_reload_all_key(),
@@ -1141,6 +1142,21 @@ impl App {
             }
         };
         self.set_status(message);
+    }
+
+    fn on_unqueue_key(&mut self) {
+        let Some(pr) = self.get_selected_pr() else {
+            return;
+        };
+        let label = pr.numslug();
+        if let Some(index) = self.merges.waiting_index(&pr.id) {
+            self.merges.waiting.remove(index);
+            self.set_status(format!("Removed PR {label} from the local merge queue."));
+        } else if self.merges.is_active(&pr.id) {
+            self.set_status(format!("Cannot cancel the submitted merge for PR {label}."));
+        } else {
+            self.set_status(format!("PR {label} is not waiting for merge."));
+        }
     }
 
     fn on_approve_key(&mut self) {

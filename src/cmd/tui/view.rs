@@ -365,7 +365,7 @@ fn build_help_text(app: &App) -> String {
 }
 
 pub(super) fn prs_help_base() -> &'static str {
-    "q:quit • s:search • ?:help • Enter/o:open • p:profile • m:merge • a:approve • r:reload PR • R:reload all • c:reload contrib • ←/→:list/body/diff/graph"
+    "q:quit • s:search • ?:help • Enter/o:open • p:profile • m:merge/queue • u:unqueue • a:approve • r:reload PR • R:reload all • c:reload contrib • ←/→:list/body/diff/graph"
 }
 
 pub(super) fn search_help_base(focus: SearchFocus) -> &'static str {

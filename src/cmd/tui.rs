@@ -1392,7 +1392,7 @@ mod tests {
             viewer_profile_url: None,
             pending_tasks: VecDeque::new(),
             active_task: None,
-            merge_task: None,
+            merges: MergeQueue::default(),
             auto_reload: None,
             mode,
             search: SearchState::new(String::default(), Vec::new()),
@@ -1723,11 +1723,11 @@ mod tests {
         app.list_state.select(Some(0));
         let reload_tx = hold_task(&mut app, Task::Reload);
         let (merge_tx, rx) = async_std::channel::bounded(1);
-        app.merge_task = Some(MergeTask { pr, rx });
+        app.merges.active = Some(MergeTask { pr, rx });
         merge_tx.try_send(Ok(MergeOutcome::Merged)).unwrap();
 
         app.finish_merge();
-        assert!(app.merge_task.is_none());
+        assert!(app.merges.active.is_none());
         assert!(
             matches!(app.pending_tasks.front(), Some(Task::ReloadRepo { pr, .. }) if pr.id == "one")
         );
@@ -1755,7 +1755,7 @@ mod tests {
             }
             let contrib_tx = hold_task(&mut app, Task::Contributions);
             let (merge_tx, rx) = async_std::channel::bounded(1);
-            app.merge_task = Some(MergeTask {
+            app.merges.active = Some(MergeTask {
                 pr: test_pr("one", 1),
                 rx,
             });
@@ -1814,7 +1814,7 @@ mod tests {
             };
             let reload_tx = hold_task(&mut app, task);
             let (merge_tx, rx) = async_std::channel::bounded(1);
-            app.merge_task = Some(MergeTask { pr: merged, rx });
+            app.merges.active = Some(MergeTask { pr: merged, rx });
             merge_tx.try_send(Ok(MergeOutcome::Merged)).unwrap();
             app.finish_merge();
             let result = fetched(vec![pr.clone()]);
@@ -1986,30 +1986,40 @@ mod tests {
         assert!(line_text(&text.lines[0]).contains("denied"));
     }
 
-    #[async_std::test]
-    async fn pending_merge_allows_navigation_and_quitting_without_resubmitting() {
+    fn expect_merge(app: &mut App, expected: &str) -> Sender<surf::Result<MergeOutcome>> {
+        let (tx, rx) = async_std::channel::bounded(1);
+        let mut submitted = None;
+        app.poll_merges(|pr| {
+            submitted = Some(pr.numslug());
+            rx
+        });
+        assert_eq!(submitted.as_deref(), Some(expected));
+        tx
+    }
+
+    #[test]
+    fn pending_merges_allow_navigation_and_quitting_without_resubmitting() {
         let mut app = empty_app(AppMode::Prs);
+        app.contributions.height = 0;
         app.prs = vec![test_pr("one", 1), test_pr("two", 2)];
         app.list_state.select(Some(0));
-        let (_tx, rx) = async_std::channel::bounded(1);
-        app.merge_task = Some(MergeTask {
-            pr: app.prs[0].clone(),
-            rx,
-        });
-
-        app.handle_key(KeyCode::Char('j'));
         app.handle_key(KeyCode::Char('m'));
-        app.finish_merge();
+        let first = expect_merge(&mut app, "#1 in owner/repo");
+
+        for key in ['m', 'j', 'm', 'm'] {
+            app.handle_key(KeyCode::Char(key));
+            app.poll_merges(|_| panic!("merge still in progress"));
+        }
         assert_eq!(app.get_selected_pr().unwrap().id, "two");
-        assert!(app.pending_tasks.is_empty());
-        assert!(
-            app.status_message
-                .as_ref()
-                .unwrap()
-                .contains("#1 in owner/repo")
-        );
+        let text = buffer_text(&render_app(&mut app));
+        assert!(text.contains("[merging] #1"));
+        assert!(text.contains("[waiting 1] #2"));
+        assert!(text.contains("Merging #1 in owner/repo • 1 waiting"));
+
         app.handle_key(KeyCode::Char('q'));
         assert!(app.should_quit);
+        first.try_send(Ok(MergeOutcome::Merged)).unwrap();
+        app.poll_merges(|_| panic!("must not submit queued merges on quit"));
     }
 
     #[async_std::test]
@@ -2018,7 +2028,7 @@ mod tests {
         app.prs = vec![test_pr("one", 1), test_pr("two", 2)];
         app.list_state.select(Some(1));
         let (tx, rx) = async_std::channel::bounded(1);
-        app.merge_task = Some(MergeTask {
+        app.merges.active = Some(MergeTask {
             pr: app.prs[0].clone(),
             rx,
         });
@@ -2031,7 +2041,7 @@ mod tests {
 
         app.finish_merge();
 
-        assert!(app.merge_task.is_none());
+        assert!(app.merges.active.is_none());
         assert_eq!(app.prs.len(), 2);
         assert_eq!(app.get_selected_pr().unwrap().id, "two");
         let status = app.status_message.unwrap();

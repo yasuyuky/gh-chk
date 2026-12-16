@@ -2022,6 +2022,47 @@ mod tests {
         app.poll_merges(|_| panic!("must not submit queued merges on quit"));
     }
 
+    #[test]
+    fn merges_run_in_key_order_across_repositories_and_continue_after_errors() {
+        let mut app = empty_app(AppMode::Prs);
+        let mut other = test_pr("other", 1);
+        other.repository.name = "other".into();
+        app.prs = vec![test_pr("one", 1), test_pr("two", 2), other];
+        app.list_state.select(Some(0));
+        app.handle_key(KeyCode::Char('m'));
+        let first = expect_merge(&mut app, "#1 in owner/repo");
+        for key in ['j', 'j', 'm', 'k', 'm', 's'] {
+            app.handle_key(KeyCode::Char(key));
+        }
+
+        first.try_send(Ok(MergeOutcome::Enqueued)).unwrap();
+        let second = expect_merge(&mut app, "#1 in owner/other");
+        assert!(buffer_text(&render_app(&mut app)).contains("not yet merged"));
+        second
+            .try_send(Err(surf::Error::from_str(
+                surf::StatusCode::BadRequest,
+                "Required checks failed",
+            )))
+            .unwrap();
+        let third = expect_merge(&mut app, "#2 in owner/repo");
+        let text = buffer_text(&render_app(&mut app));
+        assert!(text.contains("#1 in owner/other: Required checks failed"));
+        assert!(text.contains("Merging #2 in owner/repo • 0 waiting"));
+
+        third.try_send(Ok(MergeOutcome::Merged)).unwrap();
+        app.poll_merges(|_| panic!("queue is empty"));
+        assert!(buffer_text(&render_app(&mut app)).contains("Merged PR #2 in owner/repo"));
+
+        app.handle_key(KeyCode::Esc);
+        app.handle_key(KeyCode::Char('j'));
+        app.contributions.height = 0;
+        let text = buffer_text(&render_app(&mut app));
+        assert!(text.contains("[enqueued] #1"));
+        assert!(text.contains("[merged] #2"));
+        assert!(text.contains("[merge error] #1"));
+        assert!(text.contains("#1 in owner/other: Required checks failed"));
+    }
+
     #[async_std::test]
     async fn merge_error_keeps_the_list_and_identifies_the_original_pr() {
         let mut app = empty_app(AppMode::Prs);

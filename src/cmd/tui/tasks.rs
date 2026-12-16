@@ -17,7 +17,7 @@ pub(super) fn start(task: Task, specs: Vec<Slug>) -> Receiver<TaskEvent> {
     rx
 }
 
-pub(super) fn start_merge(pr: &PrNode) -> Receiver<surf::Result<crate::merge::MergeOutcome>> {
+pub(super) fn start_merge(pr: &PrNode) -> super::MergeReceiver {
     let (tx, rx) = async_std::channel::bounded(1);
     let slug = pr.slug();
     let number = pr.number;

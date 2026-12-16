@@ -65,7 +65,23 @@ The command polls every two seconds for up to 60 seconds after submission:
 - Failures report GitHub's reason. A polling timeout includes the request ID and
   status endpoint; the merge may still be running on GitHub.
 
-The TUI remains usable while waiting. Quitting does not cancel a submitted merge.
+### Local merge queue in the TUI
+
+Press `m` on each PR in the order you want to merge them. The first starts
+immediately. You can keep navigating and searching while the TUI polls GitHub.
+The list shows `[merging]` and numbers the waiting PRs in submission order.
+Press `u` on a waiting PR to remove it. Pressing `m` again on a waiting or
+active PR has no effect.
+
+While a PR remains in the list, its last result appears as `[merged]`,
+`[enqueued]` (accepted into GitHub's merge queue), or `[merge error]`.
+Move the selection back to a PR with an error to see the reason again.
+
+The TUI starts the next request when GitHub reports a merge, accepts the PR
+into its own merge queue, or returns an error. It also moves on after a timeout.
+Check GitHub before retrying an uncertain result. The TUI skips waiting PRs
+that disappear from the open PR list on reload. Quitting discards the local
+queue and leaves submitted requests running on GitHub.
 
 ## TUI
 
@@ -86,5 +102,6 @@ Basic keys:
 - Arrow keys or `j`/`k` - Move selection.
 - `Enter` or `o` - Open the selected pull request in browser.
 - `p` - Open your GitHub profile in browser.
-- `m` - Merge the selected pull request, or add it to its configured merge queue.
+- `m` - Merge the selected PR or queue it behind the current merge.
+- `u` - Remove the selected PR from the local waiting list.
 - `s` - Search code. In the search input, use `Up`/`Down` to browse search history.

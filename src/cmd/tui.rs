@@ -1131,11 +1131,11 @@ impl App {
             format!("Already merging PR {label}.")
         } else if let Some(index) = self.merges.waiting_index(&pr.id) {
             format!("PR {label} is already waiting at position {}.", index + 1)
-        } else if matches!(
-            self.merges.results.get(&pr.id),
-            Some(Ok(MergeOutcome::Merged))
-        ) {
-            format!("PR {label} has already merged.")
+        } else if let Some(Ok(outcome)) = self.merges.results.get(&pr.id) {
+            match outcome {
+                MergeOutcome::Merged => format!("PR {label} has already merged."),
+                MergeOutcome::Enqueued => format!("PR {label} is already in GitHub's merge queue."),
+            }
         } else {
             let id = pr.id.clone();
             self.merges.results.remove(&id);
